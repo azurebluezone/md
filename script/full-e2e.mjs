@@ -23,6 +23,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, "..");
 const onlyArg = process.argv.find((a) => a.startsWith("--only="));
 const ONLY = onlyArg ? onlyArg.split("=")[1] : "";
+const MODE = ONLY || "full";
 const ADMIN_TOKEN = "full-e2e-admin-token";
 const REMOTE = "https://github.com/azurebluezone/md.git";
 
@@ -534,7 +535,7 @@ function buildArtifact(force) {
 }
 
 try {
-  if (ONLY === "push") {
+  if (MODE === "push") {
     testPush();
   } else {
     buildArtifact(true);
@@ -546,24 +547,24 @@ try {
     if (!(await waitReady(baseA))) throw new Error("server A did not start on " + portA);
     log("[full-e2e] server A ready on " + portA);
 
-    if (ONLY === "health") {
+    if (MODE === "health") {
       await testHealth(baseA);
-    } else if (ONLY === "mcp") {
+    } else if (MODE === "mcp") {
       await testHealth(baseA);
       await testMcp(baseA);
-    } else if (ONLY === "stream") {
+    } else if (MODE === "stream") {
       await testStream(baseA);
-    } else if (ONLY === "persona") {
+    } else if (MODE === "persona") {
       await testPersona(baseA);
-    } else if (ONLY === "session") {
+    } else if (MODE === "session") {
       await testSession(baseA);
-    } else if (ONLY === "memory") {
+    } else if (MODE === "memory") {
       const sid = await handshake(baseA, "full-e2e");
       await testMemory(baseA, sid);
-    } else if (ONLY === "browser") {
+    } else if (MODE === "browser") {
       const v = (await testHealth(baseA)) || {};
       await testBrowser(baseA, v.version || "");
-    } else if (ONLY === "layers" || ONLY === "full") {
+    } else if (MODE === "layers" || MODE === "full") {
       const health = await testHealth(baseA);
       await testOAuth(baseA);
       const toolCount = await testMcp(baseA);
@@ -579,12 +580,12 @@ try {
       await testStrict(baseB);
       await stopServer(children[children.length - 1]);
 
-      if (ONLY === "full") {
+      if (MODE === "full") {
         await testBrowser(baseA, health.version || "");
         testPush();
       }
     } else {
-      throw new Error("unknown --only value: " + ONLY);
+      throw new Error("unknown --only value: " + MODE);
     }
   }
 } catch (e) {
@@ -610,5 +611,5 @@ const MARKERS = {
   push: "PUSHED_OK",
   full: "FULL_E2E_OK",
 };
-log(MARKERS[ONLY || "full"] + " checks=" + results.length);
+log(MARKERS[MODE] + " checks=" + results.length);
 process.exit(0);
