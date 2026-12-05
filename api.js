@@ -10306,14 +10306,7 @@ function findPhp() {
   const candidates = [];
   if (process.env.PHP_BIN) candidates.push(process.env.PHP_BIN);
   candidates.push("php");
-  if (_IS_WINDOWS) {
-    candidates.push(
-      "C:\\xampp\\php\\php.exe",
-      "C:\\laragon\\bin\\php\\php.exe",
-      "C:\\wamp64\\bin\\php\\php.exe",
-      "C:\\php\\php.exe"
-    );
-  }
+  if (_IS_WINDOWS) candidates.push("php.exe");
   for (const c of candidates) {
     try {
       const r = require("child_process").spawnSync(c, ["-v"], { timeout: 5000, stdio: "pipe" });
@@ -10341,7 +10334,7 @@ function mysqlOrPg(cfg, dbOverride, mode, query) {
   const php = findPhp();
   if (!php) {
     throw new Error(
-      "No PHP binary found for " + cfg.type + " queries. Set PHP_BIN env (e.g. C:\\xampp\\php\\php.exe) or install PHP with PDO."
+      "No PHP binary found for " + cfg.type + " queries. Set the PHP_BIN environment variable or install PHP with PDO."
     );
   }
   if (!fs.existsSync(BRIDGE)) {
@@ -10538,7 +10531,7 @@ function handleMCP(req, res) {
             const rootResolved = path.resolve(rootPath);
             // 🔒 SECURITY FIX (API-AUDIT #6): client-supplied root must pass
             // isPathSafe before SSOT write — prevents RAG poisoning via
-            // arbitrary path planting (e.g. /home/user/.bashrc as "root").
+            // arbitrary path planting (for example a shell rc file as "root").
             if (!isPathSafe(rootResolved)) {
               log("WARN", "MCP_ROOT_REFUSED", {
                 client: clientName,

@@ -194,7 +194,7 @@ write_env() {
   fi
 }
 
-# ── Config files with the real URL, never a dead 5030 ──────────
+# ── Config files with the real URL, never a dead legacy port ───
 write_configs() {
   local dir="$1" port="$2" url="http://127.0.0.1:$2/mcp" now
   now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"

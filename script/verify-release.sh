@@ -11,6 +11,9 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 fail() { echo "RELEASE_FAIL $*" >&2; exit 1; }
 
+echo "== whole-tree clean scan =="
+node script/check-clean.mjs
+
 echo "== docs =="
 for f in README.md LICENSE .gitignore docs/QUICK-SETUP.md; do
   [ -f "$f" ] || fail "missing $f"
