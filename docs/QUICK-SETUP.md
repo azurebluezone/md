@@ -21,7 +21,7 @@ Every repository should include a `README`, a `LICENSE`, and a `.gitignore`.
 This repository already ships all three, so a fresh workspace only needs them
 copied in.
 
-## 3. Create a new repository on the command line
+## 3. create a new repository on the command line
 
 ```bash
 echo "# md" >> README.md
