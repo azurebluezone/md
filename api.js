@@ -406,6 +406,17 @@ function autoSetupConfig() {
         ...existing,
         lastUpdated: new Date().toISOString(),
       };
+      // Generated config must not churn git on every boot: if the only
+      // difference is lastUpdated, leave the committed file untouched.
+      const withoutTimestamp = (value) => {
+        const copy = { ...value };
+        delete copy.lastUpdated;
+        return JSON.stringify(copy);
+      };
+      if (withoutTimestamp(existing) === withoutTimestamp(merged)) {
+        results.push({ type: "file", name: filename, action: "unchanged" });
+        continue;
+      }
       const ok = writeJSONSafe(filePath, merged);
       results.push({
         type: "file",
