@@ -1,0 +1,15 @@
+{
+  "version": "1.0",
+  "global": {
+    "serverUrl": "http://127.0.0.1:3000/mcp",
+    "udsPath": ".zombiecoder/mcp.sock",
+    "agentMode": "mission",
+    "autoConnect": true
+  },
+  "editors": {
+    "vscode": { "transport": ["http", "uds", "ws"] },
+    "jetbrains": { "transport": ["http"] },
+    "opencode": { "transport": ["http"] }
+  },
+  "lastUpdated": "2026-12-05T09:47:15Z"
+}

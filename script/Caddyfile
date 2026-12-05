@@ -1,0 +1,17 @@
+{
+	admin off
+	auto_https disable_redirects
+}
+
+:{$CADDY_HTTP_PORT} {
+	reverse_proxy {$CADDY_UPSTREAM} {
+		flush_interval -1
+	}
+}
+
+https://localhost:{$CADDY_HTTPS_PORT} {
+	tls internal
+	reverse_proxy {$CADDY_UPSTREAM} {
+		flush_interval -1
+	}
+}

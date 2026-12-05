@@ -1,0 +1,19 @@
+# Runtime state and local secrets — never commit these.
+.env
+.env.*
+!.env.example
+build/
+data/
+logs/
+cache/
+script/.logs/
+.zombiecoder/
+.idea/
+.vscode/
+node_modules/
+*.log
+*.pid
+
+# OS noise
+.DS_Store
+Thumbs.db
