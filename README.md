@@ -77,7 +77,56 @@ node script/build.mjs
 | `GET http://127.0.0.1:3000/api/version` | Liveness check |
 | `ws://127.0.0.1:3000` | Legacy WebSocket transport after `/api/connect` |
 
+## OAuth 2.1 for MCP
+
+`oauth-server.js` is a self-contained authorization server (zero dependencies,
+built from Node only, no `node_modules`). MCP clients that require OAuth can
+discover it, register themselves, and receive a real Bearer token:
+
+| Endpoint | Standard | Purpose |
+| --- | --- | --- |
+| `GET /.well-known/oauth-protected-resource/mcp` | RFC 9728 | Resource metadata for `/mcp` |
+| `GET /.well-known/oauth-authorization-server` | RFC 8414 | Issuer, endpoints, PKCE support |
+| `POST /register` | RFC 7591 | Dynamic client registration (DCR) |
+| `GET /authorize` | RFC 6749 | Consent page; PKCE S256 is mandatory |
+| `POST /token` | RFC 6749 | Authorization code and refresh token grants |
+| `POST /revoke` | RFC 7009 | Revoke an access or refresh token |
+
+Security defaults:
+
+- `redirect_uris` must be `https`, or `http` on a loopback host, with no fragment.
+- Authorization codes are single use, expire after 60 seconds, and are stored hashed.
+- Access and refresh tokens are random 32-byte values stored only as SHA-256 hashes.
+- Refresh tokens rotate: the old one is revoked on every exchange.
+- Consent requires the live CSRF token; when `ADMIN_TOKEN` is set, the admin token is also required.
+- Remote consent is refused unless `ADMIN_TOKEN` is set or `OAUTH_ALLOW_REMOTE_CONSENT=1`.
+
+Environment switches:
+
+| Variable | Default | Effect |
+| --- | --- | --- |
+| `OAUTH_REQUIRE_TOKEN` | `0` | `1` makes `/mcp` require a Bearer token even for loopback clients |
+| `OAUTH_ISSUER` | `APP_URL` | Public issuer used in metadata and token audience |
+| `OAUTH_ALLOW_REMOTE_CONSENT` | `0` | `1` allows approval from a non-loopback address when no admin token is set |
+
+Default mode keeps existing editors working: loopback clients and
+`ADMIN_TOKEN` holders still reach `/mcp`. Set `OAUTH_REQUIRE_TOKEN=1` when every
+MCP client must present a token. A rejected request returns:
+
+```
+HTTP/1.1 401 Unauthorized
+WWW-Authenticate: Bearer resource_metadata="http://127.0.0.1:3000/.well-known/oauth-protected-resource/mcp", scope="mcp"
+```
+
+Real-path proof on the built artifact (discovery, DCR, PKCE, code reuse,
+refresh rotation, strict `/mcp`, hash-at-rest):
+
+```bash
+node script/oauth-e2e.mjs
+```
+
 ## JetBrains AI Assistant
+
 
 JetBrains stores MCP client configuration inside the IDE, not in a repository
 file. Add the server once per IDE:
@@ -98,6 +147,12 @@ file. Add the server once per IDE:
 
 4. Click OK, then Apply. If an older `zombie-gateway` entry exists with an empty
    URL, remove it first; that empty entry is what blocks the connection.
+
+If the IDE prefers OAuth over a plain HTTP entry, it now succeeds: the client
+registers through `POST /register`, opens the consent page at `/authorize`, and
+receives a Bearer token from `/token`. Approve the consent page once. When
+`ADMIN_TOKEN` is set, the page asks for that token. See
+[OAuth 2.1 for MCP](#oauth-21-for-mcp).
 
 The installer regenerates `config/jetbrains.local.json` for the port you chose.
 Official reference: <https://www.jetbrains.com/help/ai-assistant/mcp.html>
@@ -150,7 +205,15 @@ node script/check-log.mjs                  # real SSOT_LOADED and POST /mcp 200 
 bash script/test.sh                        # clean build + Caddy handshake regression
 bash script/verify-release.sh              # the full release gate
 bash script/verify-fresh-clone.sh          # clone the remote, build, run, five agents
+node script/full-e2e.mjs                   # health, OAuth, MCP JSON + SSE, persona, session, memory, Chromium, push
+node script/oauth-e2e.mjs                  # OAuth 2.1 slice on the built artifact
 ```
+
+`script/full-e2e.mjs` starts the built artifact on a scratch port with a
+scratch data directory, drives every layer, and finishes with a real headless
+Chromium page that loads the dashboard and fetches live JSON. Use
+`--only=health|mcp|stream|persona|session|memory|browser|layers|push` for a
+single layer. The script never touches the running port 3000 instance.
 
 `script/verify-install.sh` installs a throwaway copy under
 `.zombiecoder/tmp/install-check`, builds it, starts `build/start.js` on a test

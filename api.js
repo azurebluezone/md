@@ -103,6 +103,7 @@ const path = require("path");
 const netModule = require("net");
 const os = require("os");
 const externalMcp = require("./external-mcp.js");
+const oauth2 = require("./oauth-server.js");
 
 //  Domain Configuration (per-server identity) ──
 const {
@@ -3734,12 +3735,20 @@ const memoryBuffer = new Map(); // filePath → entry[] (batch write buffer)
 const sessionBuffer = new Map(); // sessionId → data (batch update buffer)
 
 function readSessions() {
-  if (!fs.existsSync(SESSIONS_FILE)) return [];
-  try {
-    return JSON.parse(fs.readFileSync(SESSIONS_FILE, "utf8")) || [];
-  } catch (e) {
-    return [];
+  let sessions = [];
+  if (fs.existsSync(SESSIONS_FILE)) {
+    try {
+      sessions = JSON.parse(fs.readFileSync(SESSIONS_FILE, "utf8")) || [];
+    } catch (e) {
+      sessions = [];
+    }
   }
+  // writeSessions() flushes asynchronously, so merge live in-memory sessions
+  // to keep an immediate list/detail request consistent with the handshake.
+  for (const [id, s] of activeSessions) {
+    if (!sessions.some((x) => x.id === id)) sessions.push(s);
+  }
+  return sessions;
 }
 
 function writeSessions(sessions) {
@@ -12018,6 +12027,22 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
+  //  OAuth 2.1 authorization server for MCP ──
+  // Runs before the static handler because /.well-known/* and /authorize are GETs.
+  try {
+    oauth2.configure({
+      db: MODELS_DB,
+      log,
+      issuer: process.env.OAUTH_ISSUER || process.env.APP_URL || "",
+      strict: process.env.OAUTH_REQUIRE_TOKEN === "1",
+    });
+    if (await oauth2.handle(req, res, url, method)) return;
+  } catch (e) {
+    log("ERROR", "OAUTH_HANDLER_FAIL", { error: e.message, url });
+    jsonResponse(res, 500, { error: "oauth_handler_failure" });
+    return;
+  }
+
   //  GET / — Serve UI Dashboard (graceful: falls back to public/ or 404) ──
   if (url === "/" && method === "GET") {
     const candidates = [
@@ -12503,6 +12528,8 @@ const server = http.createServer(async (req, res) => {
           id: a.id,
           name: a.name,
           role: a.role,
+          expertise: a.expertise || "",
+          persona: (a.persona || "").slice(0, 240),
           model: maskModelName(a.model),
           provider: "ZombieCoder",
         })),
@@ -15140,23 +15167,30 @@ window.__ADMIN_CONFIG = ${JSON.stringify({
     // dispatching MCP tools. /mcp previously had NO auth → terminal/exec
     // = remote shell (RCE) on 0.0.0.0.
     if (url === "/mcp" && method === "POST") {
+      const oauthCheck = oauth2.verifyBearer(req);
       log("INFO", "MCP_AUTH_CHECK", {
         remote: req.socket?.remoteAddress || "",
         hasToken: !!(req.headers["x-admin-token"] || ""),
+        bearer: oauthCheck.ok,
+        strict: oauth2.isStrict(),
       });
-      if (!adminAuthorized(req)) {
-        jsonResponse(res, 401, {
-          jsonrpc: "2.0",
-          id: null,
-          error: {
-            code: -32001,
-            message: "Unauthorized: x-admin-token required (or loopback only)",
-          },
-        });
+      // Legacy access stays: loopback clients and ADMIN_TOKEN holders keep
+      // working. OAUTH_REQUIRE_TOKEN=1 switches to Bearer-only.
+      const legacyOk = adminAuthorized(req) && !oauth2.isStrict();
+      if (!oauthCheck.ok && !legacyOk) {
+        oauth2.challenge(res, req);
         log("WARN", "MCP_AUTH_DENIED", {
           remote: req.socket?.remoteAddress || "",
+          reason: oauthCheck.reason,
+          strict: oauth2.isStrict(),
         });
         return;
+      }
+      if (oauthCheck.ok) {
+        log("INFO", "MCP_OAUTH_OK", {
+          client_id: oauthCheck.client_id,
+          scope: oauthCheck.scope,
+        });
       }
       handleMCP(req, res);
       return;
@@ -15370,11 +15404,11 @@ window.__ADMIN_CONFIG = ${JSON.stringify({
       }
 
       if (!sessionId) {
-        const newSession = createSession({
-          client_id: clientId,
-          editor: "origin",
-          ip: req.socket.remoteAddress || "unknown",
-        });
+        const newSession = createSession(
+          clientId,
+          "origin",
+          req.socket.remoteAddress || "unknown",
+        );
         sessionId = newSession.id;
       }
 
