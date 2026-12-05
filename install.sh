@@ -251,6 +251,10 @@ JSON
   # Project-level OpenCode config with the resolved URL.
   sed "s|\${MCP_PORT}|$port|g" "$dir/config/opencode.mcp.json" \
     >"$dir/opencode.json"
+  # VS Code workspace MCP config with the resolved URL.
+  mkdir -p "$dir/.vscode"
+  sed "s|\${MCP_PORT}|$port|g" "$dir/config/vscode.mcp.json" \
+    >"$dir/.vscode/mcp.json"
 }
 
 # ── Build (always) and mirror the configs next to the artifact ──

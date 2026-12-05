@@ -122,6 +122,24 @@ The installer writes a project-level `opencode.json`:
 OpenCode reads this file from the project directory, so it takes precedence
 over a user-level entry for that directory.
 
+## VS Code
+
+The installer writes a workspace MCP config at `.vscode/mcp.json`:
+
+```json
+{
+  "servers": {
+    "mission-barisal": {
+      "type": "http",
+      "url": "http://127.0.0.1:3000/mcp"
+    }
+  }
+}
+```
+
+Open the workspace in VS Code and start the server from the MCP view; the
+tools appear under the `mission-barisal` server.
+
 ## Verifying an install
 
 ```bash
@@ -131,6 +149,7 @@ bash script/check-opencode.mjs             # generated OpenCode config
 node script/check-log.mjs                  # real SSOT_LOADED and POST /mcp 200 lines
 bash script/test.sh                        # clean build + Caddy handshake regression
 bash script/verify-release.sh              # the full release gate
+bash script/verify-fresh-clone.sh          # clone the remote, build, run, five agents
 ```
 
 `script/verify-install.sh` installs a throwaway copy under

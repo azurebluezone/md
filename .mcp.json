@@ -1,0 +1,8 @@
+{
+	"mcpServers": {
+		"my-mcp-server-457df69c": {
+			"url": "https://api.infiniteearningzone.com/mcp",
+			"type": "http"
+		}
+	}
+}
