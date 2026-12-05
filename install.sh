@@ -169,7 +169,8 @@ write_env() {
     ENV_CHANGED=1
     log "created .env from .env.example (fill only the API keys you use)"
   else
-    cp "$file" "$file.bak"
+    mkdir -p "$dir/.zombiecoder"
+    cp "$file" "$dir/.zombiecoder/env.bak"
   fi
   set_env_force "$file" PORT "$port"
   set_env_default "$file" BIND_ADDR "127.0.0.1"
@@ -189,8 +190,8 @@ write_env() {
     set_env_default "$file" "$key" "$value"
   done < <(compgen -e | grep -E '^CUSTOM_PROVIDER_[0-9]+_(NAME|URL|KEY|TYPE|MODELS|PRIORITY)$' || true)
 
-  if [ "$ENV_CHANGED" = 0 ] && [ -f "$file.bak" ]; then
-    rm -f "$file.bak"
+  if [ "$ENV_CHANGED" = 0 ] && [ -f "$dir/.zombiecoder/env.bak" ]; then
+    rm -f "$dir/.zombiecoder/env.bak"
   fi
 }
 

@@ -27,6 +27,10 @@ const SKIP_DIRS = new Set([
   "script",
 ]);
 const SKIP_FILES = new Set([".env"]);
+function skipFile(name) {
+  if (name === ".env.example") return false;
+  return SKIP_FILES.has(name) || name.startsWith(".env.");
+}
 
 // Built from fragments so this scanner does not flag itself.
 const ABSOLUTE_PATH = new RegExp("\\/(?:home|Users|root)\\/|[A-Za-z]:\\\\\\\\[A-Za-z0-9_.-]+\\\\\\\\");
@@ -47,7 +51,7 @@ function walk(dir, out) {
       if (SKIP_DIRS.has(entry.name)) continue;
       walk(path.join(dir, entry.name), out);
     } else if (entry.isFile()) {
-      if (SKIP_FILES.has(entry.name)) continue;
+      if (skipFile(entry.name)) continue;
       out.push(path.join(dir, entry.name));
     }
   }
