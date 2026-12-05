@@ -1,0 +1,16 @@
+{
+  "name": "mission-barisal",
+  "version": "3.0.0",
+  "private": true,
+  "description": "Mission Barisal MCP gateway — zero-dependency Node.js server",
+  "main": "build/start.js",
+  "scripts": {
+    "build": "node script/build.mjs",
+    "start": "node build/start.js --start-all -s",
+    "e2e": "node script/full-e2e.mjs"
+  },
+  "engines": {
+    "node": ">=22.13"
+  },
+  "dependencies": {}
+}

@@ -104,6 +104,7 @@ const netModule = require("net");
 const os = require("os");
 const externalMcp = require("./external-mcp.js");
 const oauth2 = require("./oauth-server.js");
+const sqliteStore = require("./sqlite-store.js");
 
 //  Domain Configuration (per-server identity) ──
 const {
@@ -818,7 +819,10 @@ loadCustomProviders();
 // Lookup order: DB first → env (PROVIDER_CONFIG) → fallback reply.
 // If node:sqlite is unavailable (old Node), server falls back to env-only.
 let MODELS_DB = null;
-const MODELS_DB_PATH = path.join(DATA_DIR, "models.db");
+// One database for models, OAuth, sessions, clients and memory (WAL).
+const MODELS_DB_PATH = path.resolve(
+  process.env.SQLITE_PATH || path.join(DATA_DIR, "mission.db"),
+);
 
 // Initialize the models database + table.
 function initModelsDb() {
@@ -826,6 +830,7 @@ function initModelsDb() {
     const { DatabaseSync } = require("node:sqlite");
     if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
     MODELS_DB = new DatabaseSync(MODELS_DB_PATH);
+    MODELS_DB.exec("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = 5000;");
     MODELS_DB.exec(`
       CREATE TABLE IF NOT EXISTS models (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -2161,13 +2166,25 @@ function buildToolsDescription(toolMap) {
 /**
  * Read memory.json for a project directory.
  */
+function memoryKey(projectDir) {
+  return path.resolve(projectDir || mcpWorkingDir || ".");
+}
+
 function readMemory(projectDir) {
+  const key = memoryKey(projectDir);
+  const stored = sqliteStore.getMemory(key);
+  if (stored) return stored;
   try {
     const agentsDir = getAgentsPath(projectDir);
     const memPath = path.join(agentsDir, "memory.json");
     if (fs.existsSync(memPath)) {
       const raw = fs.readFileSync(memPath, "utf8");
-      return JSON.parse(raw);
+      const parsed = JSON.parse(raw);
+      // One-time migration: keep the legacy file as .migrated.
+      if (sqliteStore.setMemory(key, parsed)) {
+        try { fs.renameSync(memPath, memPath + ".migrated"); } catch (_) {}
+      }
+      return parsed;
     }
   } catch (e) {
     log("WARN", "MEMORY_READ_FAIL", { error: e.message });
@@ -2194,12 +2211,17 @@ function readMemory(projectDir) {
  */
 function writeMemory(projectDir, data) {
   try {
+    const key = memoryKey(projectDir);
+    if (sqliteStore.setMemory(key, data)) {
+      log("INFO", "MEMORY_SAVED", { backend: "sqlite", key });
+      return true;
+    }
     const agentsDir = getAgentsPath(projectDir);
     if (!fs.existsSync(agentsDir)) {
       fs.mkdirSync(agentsDir, { recursive: true });
     }
     const memPath = path.join(agentsDir, "memory.json");
-    // 🧟 ASYNC WRITE: non-blocking disk I/O (was writeFileSync — blocked event loop)
+    // Legacy fallback only when node:sqlite is unavailable.
     fs.promises.writeFile(memPath, JSON.stringify(data, null, 2), "utf8").catch(e => log("WARN", "MEMORY_WRITE_ASYNC_FAIL", { error: e.message }));
     log("INFO", "MEMORY_SAVED", { path: memPath });
     return true;
@@ -2224,12 +2246,17 @@ function archiveSession(projectDir, sessionId, messages, summary) {
     const now = new Date();
     const dateStr = now.toISOString().slice(0, 10).replace(/-/g, "");
     const timeStr = now.toTimeString().slice(0, 2).replace(/:/g, "");
+    const projectKey = memoryKey(projectDir);
 
-    // Find next sequence number
+    // Find next sequence number (SQLite first, legacy files as fallback)
     let seq = 1;
-    const existing = fs
-      .readdirSync(sessionsDir)
-      .filter((f) => f.startsWith("ctx_") && f.endsWith(".json"));
+    let existing = [];
+    const storedArchives = sqliteStore.listArchives(projectKey);
+    if (Array.isArray(storedArchives)) {
+      existing = storedArchives.map((a) => a.name);
+    } else if (fs.existsSync(sessionsDir)) {
+      existing = fs.readdirSync(sessionsDir).filter((f) => f.startsWith("ctx_") && f.endsWith(".json"));
+    }
     if (existing.length > 0) {
       const nums = existing
         .map((f) =>
@@ -2261,11 +2288,13 @@ function archiveSession(projectDir, sessionId, messages, summary) {
       next_session: null,
     };
 
-    // 🧟 ASYNC WRITE: non-blocking session archive
-    fs.promises.writeFile(filePath, JSON.stringify(archive, null, 2), "utf8").catch(e => log("WARN", "SESSION_WRITE_ASYNC_FAIL", { error: e.message }));
+    // Write the archive to SQLite; legacy file only if node:sqlite is absent.
+    if (!sqliteStore.saveArchive(projectKey, filename, archive)) {
+      fs.promises.writeFile(filePath, JSON.stringify(archive, null, 2), "utf8").catch(e => log("WARN", "SESSION_WRITE_ASYNC_FAIL", { error: e.message }));
+    }
 
-    // Update _index.json
-    _updateSessionIndex(agentsDir, archive);
+    // Update archive index
+    _updateSessionIndex(agentsDir, archive, projectKey);
 
     // Update memory.json session index AND recent_context
     const mem = readMemory(projectDir);
@@ -2309,7 +2338,7 @@ function archiveSession(projectDir, sessionId, messages, summary) {
 /**
  * Internal: update _index.json with keywords from the archived session.
  */
-function _updateSessionIndex(agentsDir, archive) {
+function _updateSessionIndex(agentsDir, archive, projectKey) {
   try {
     const indexPath = path.join(agentsDir, "sessions", "_index.json");
     let index = {
@@ -2318,7 +2347,10 @@ function _updateSessionIndex(agentsDir, archive) {
       index: {},
     };
 
-    if (fs.existsSync(indexPath)) {
+    if (projectKey) {
+      const stored = sqliteStore.getIndex(projectKey);
+      if (stored) index = stored;
+    } else if (fs.existsSync(indexPath)) {
       try {
         index = JSON.parse(fs.readFileSync(indexPath, "utf8"));
       } catch (e) {
@@ -2344,7 +2376,9 @@ function _updateSessionIndex(agentsDir, archive) {
     }
 
     index.last_updated = new Date().toISOString();
-    fs.writeFileSync(indexPath, JSON.stringify(index, null, 2), "utf8");
+    if (!projectKey || !sqliteStore.setIndex(projectKey, index)) {
+      fs.writeFileSync(indexPath, JSON.stringify(index, null, 2), "utf8");
+    }
   } catch (e) {
     log("WARN", "INDEX_UPDATE_FAIL", { error: e.message });
   }
@@ -2358,27 +2392,38 @@ function restoreRecentContext(projectDir, maxSessions = 3) {
   try {
     const agentsDir = getAgentsPath(projectDir);
     const sessionsDir = path.join(agentsDir, "sessions");
-    if (!fs.existsSync(sessionsDir)) return "";
+    const projectKey = memoryKey(projectDir);
 
-    // Get most recent session archives
-    const files = fs
-      .readdirSync(sessionsDir)
-      .filter(
-        (f) =>
-          f.startsWith("ctx_") && f.endsWith(".json") && f !== "_index.json",
-      )
-      .sort()
-      .reverse()
-      .slice(0, maxSessions);
+    // Get most recent session archives (SQLite first, legacy files fallback)
+    let archives = null;
+    const stored = sqliteStore.listArchives(projectKey, maxSessions);
+    if (Array.isArray(stored)) {
+      archives = stored;
+    } else if (fs.existsSync(sessionsDir)) {
+      const files = fs
+        .readdirSync(sessionsDir)
+        .filter(
+          (f) =>
+            f.startsWith("ctx_") && f.endsWith(".json") && f !== "_index.json",
+        )
+        .sort()
+        .reverse()
+        .slice(0, maxSessions);
+      archives = [];
+      for (const file of files) {
+        try {
+          archives.push({ name: file, data: JSON.parse(fs.readFileSync(path.join(sessionsDir, file), "utf8")) });
+        } catch (e) {
+          /* skip */
+        }
+      }
+    }
 
-    if (files.length === 0) return "";
+    if (!archives || archives.length === 0) return "";
 
     let context = "\n\n--- Previous Session Context ---\n";
-    for (const file of files) {
+    for (const { data } of archives) {
       try {
-        const data = JSON.parse(
-          fs.readFileSync(path.join(sessionsDir, file), "utf8"),
-        );
         context += `\n[Session: ${data.session_id} | ${data.created_at}]\n`;
         context += `Summary: ${data.summary}\n`;
         if (data.key_points && data.key_points.length > 0) {
@@ -2392,7 +2437,7 @@ function restoreRecentContext(projectDir, maxSessions = 3) {
       }
     }
 
-    log("INFO", "CONTEXT_RESTORED", { sessions: files.length });
+    log("INFO", "CONTEXT_RESTORED", { sessions: archives.length });
     return context;
   } catch (e) {
     log("WARN", "CONTEXT_RESTORE_FAIL", { error: e.message });
@@ -2407,9 +2452,11 @@ function searchSessions(projectDir, keyword) {
   try {
     const agentsDir = getAgentsPath(projectDir);
     const indexPath = path.join(agentsDir, "sessions", "_index.json");
-    if (!fs.existsSync(indexPath)) return [];
-
-    const index = JSON.parse(fs.readFileSync(indexPath, "utf8"));
+    let index = sqliteStore.getIndex(memoryKey(projectDir));
+    if (!index) {
+      if (!fs.existsSync(indexPath)) return [];
+      index = JSON.parse(fs.readFileSync(indexPath, "utf8"));
+    }
     const kw = keyword.toLowerCase();
     const results = [];
 
@@ -3746,12 +3793,26 @@ const memoryBuffer = new Map(); // filePath → entry[] (batch write buffer)
 const sessionBuffer = new Map(); // sessionId → data (batch update buffer)
 
 function readSessions() {
-  let sessions = [];
-  if (fs.existsSync(SESSIONS_FILE)) {
+  let sessions = sqliteStore.ready() ? sqliteStore.listSessions() : null;
+  // One-time migration: import sessions.json, then keep it as .migrated.
+  if (Array.isArray(sessions) && sessions.length === 0 && fs.existsSync(SESSIONS_FILE)) {
     try {
-      sessions = JSON.parse(fs.readFileSync(SESSIONS_FILE, "utf8")) || [];
-    } catch (e) {
-      sessions = [];
+      const legacy = JSON.parse(fs.readFileSync(SESSIONS_FILE, "utf8")) || [];
+      if (legacy.length && sqliteStore.replaceSessions(legacy)) {
+        sessions = legacy;
+        try { fs.renameSync(SESSIONS_FILE, SESSIONS_FILE + ".migrated"); } catch (_) {}
+      }
+    } catch (_) {}
+  }
+  if (!Array.isArray(sessions)) {
+    // Legacy fallback for runtimes without node:sqlite.
+    sessions = [];
+    if (fs.existsSync(SESSIONS_FILE)) {
+      try {
+        sessions = JSON.parse(fs.readFileSync(SESSIONS_FILE, "utf8")) || [];
+      } catch (e) {
+        sessions = [];
+      }
     }
   }
   // writeSessions() flushes asynchronously, so merge live in-memory sessions
@@ -3764,6 +3825,7 @@ function readSessions() {
 
 function writeSessions(sessions) {
   try {
+    if (sqliteStore.ready() && sqliteStore.replaceSessions(sessions)) return;
     if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
     fs.promises.writeFile(SESSIONS_FILE, JSON.stringify(sessions, null, 2)).catch(e => log("WARN", "SESSIONS_WRITE_ASYNC_FAIL", { error: e.message }));
   } catch (e) {
@@ -3958,17 +4020,32 @@ function flushAllSessions() {
 
 //  CLIENT LIST PERSISTENCE ─
 function readClients() {
-  if (!fs.existsSync(CLIENTS_FILE)) return [];
-  try {
-    return JSON.parse(fs.readFileSync(CLIENTS_FILE, "utf8")) || [];
-  } catch (e) {
-    return [];
+  let clients = sqliteStore.ready() ? sqliteStore.listClients() : null;
+  if (Array.isArray(clients) && clients.length === 0 && fs.existsSync(CLIENTS_FILE)) {
+    try {
+      const legacy = JSON.parse(fs.readFileSync(CLIENTS_FILE, "utf8")) || [];
+      if (legacy.length && sqliteStore.replaceClients(legacy)) {
+        clients = legacy;
+        try { fs.renameSync(CLIENTS_FILE, CLIENTS_FILE + ".migrated"); } catch (_) {}
+      }
+    } catch (_) {}
   }
+  if (!Array.isArray(clients)) {
+    if (!fs.existsSync(CLIENTS_FILE)) return [];
+    try {
+      return JSON.parse(fs.readFileSync(CLIENTS_FILE, "utf8")) || [];
+    } catch (e) {
+      return [];
+    }
+  }
+  return clients;
 }
 
 function writeClients(clients) {
   try {
-    fs.writeFileSync(CLIENTS_FILE, JSON.stringify(clients, null, 2));
+    if (!sqliteStore.ready() || !sqliteStore.replaceClients(clients)) {
+      fs.writeFileSync(CLIENTS_FILE, JSON.stringify(clients, null, 2));
+    }
     // Also sync in-memory mcpClients Map
     mcpClients.clear();
     for (const c of clients) {
@@ -4023,10 +4100,16 @@ function saveAgentMemory(sessionId, agentId, role, content) {
 }
 
 function getAgentMemory(sessionId, agentId) {
+  const stored = sqliteStore.getAgentMemory(sessionId, agentId);
+  if (Array.isArray(stored)) return stored;
   const file = path.join(DATA_DIR, sessionId, agentId + ".json");
   if (fs.existsSync(file)) {
     try {
-      return JSON.parse(fs.readFileSync(file, "utf8"));
+      const parsed = JSON.parse(fs.readFileSync(file, "utf8"));
+      if (sqliteStore.setAgentMemory(sessionId, agentId, parsed)) {
+        try { fs.renameSync(file, file + ".migrated"); } catch (_) {}
+      }
+      return parsed;
     } catch (e) { }
   }
   return [];
@@ -4094,20 +4177,59 @@ function saveMemory(sessionId, role, content) {
 }
 
 function getMemory(sessionId) {
+  const stored = sqliteStore.getSessionMemory(sessionId);
+  if (Array.isArray(stored)) return stored;
   const file = path.join(DATA_DIR, "mem-" + sessionId + ".json");
   if (fs.existsSync(file)) {
     try {
-      return JSON.parse(fs.readFileSync(file, "utf8"));
+      const parsed = JSON.parse(fs.readFileSync(file, "utf8"));
+      if (sqliteStore.setSessionMemory(sessionId, parsed)) {
+        try { fs.renameSync(file, file + ".migrated"); } catch (_) {}
+      }
+      return parsed;
     } catch (e) { }
   }
   return [];
 }
 
-// Flush all buffered memory writes to disk (single read-modify-write per file)
+// Map a buffered memory file path to its SQLite target.
+function memoryBufferTarget(file) {
+  const base = path.basename(file);
+  if (base.startsWith("mem-") && base.endsWith(".json")) {
+    return { kind: "session", sessionId: base.slice(4, -5) };
+  }
+  if (base.endsWith(".json")) {
+    const dir = path.dirname(file);
+    return { kind: "agent", sessionId: path.basename(dir), agentId: base.slice(0, -5) };
+  }
+  return null;
+}
+
+// Flush all buffered memory writes to SQLite (legacy files only as fallback)
 function flushAllMemory() {
   for (const [file, entries] of memoryBuffer) {
     if (entries.length === 0) continue;
     try {
+      const target = memoryBufferTarget(file);
+      if (target && sqliteStore.ready()) {
+        let mem = target.kind === "session"
+          ? sqliteStore.getSessionMemory(target.sessionId)
+          : sqliteStore.getAgentMemory(target.sessionId, target.agentId);
+        if (!Array.isArray(mem)) mem = [];
+        if (mem.length === 0 && fs.existsSync(file)) {
+          try { mem = JSON.parse(fs.readFileSync(file, "utf8")) || []; } catch (e) { mem = []; }
+        }
+        mem.push(...entries);
+        if (mem.length > 50) mem = mem.slice(-50);
+        const ok = target.kind === "session"
+          ? sqliteStore.setSessionMemory(target.sessionId, mem)
+          : sqliteStore.setAgentMemory(target.sessionId, target.agentId, mem);
+        if (ok) {
+          try { if (fs.existsSync(file)) fs.renameSync(file, file + ".migrated"); } catch (_) {}
+          continue;
+        }
+      }
+      // Legacy fallback for runtimes without node:sqlite.
       let mem = [];
       if (fs.existsSync(file)) {
         try {
@@ -12561,7 +12683,13 @@ const server = http.createServer(async (req, res) => {
       //   * ADMIN_TOKEN set  → remote clients must send the exact token
       //   * ADMIN_TOKEN unset → remote clients denied entirely (safe default)
       const ra = req.socket?.remoteAddress || "";
-      if (ra === "127.0.0.1" || ra === "::1" || ra === "::ffff:127.0.0.1") return true;
+      // Behind Passenger/Apache every remote client looks like 127.0.0.1 and
+      // arrives with an X-Forwarded-For header. Never treat that as a local
+      // client unless the operator explicitly opts in.
+      const forwarded = req.headers["x-forwarded-for"];
+      const isProxied = typeof forwarded === "string" && forwarded.length > 0;
+      const isLoopback = ra === "127.0.0.1" || ra === "::1" || ra === "::ffff:127.0.0.1";
+      if (isLoopback && (!isProxied || process.env.TRUST_PROXY_LOOPBACK === "1")) return true;
       if (!process.env.ADMIN_TOKEN) return false;
       const supplied = req.headers["x-admin-token"];
       if (typeof supplied !== "string") return false;
@@ -12759,6 +12887,12 @@ window.__ADMIN_CONFIG = ${JSON.stringify({
       let totalMemEntries = 0;
       let totalAgentMemFiles = 0;
       for (const s of sessions) {
+        const st = sqliteStore.sessionMemoryStats(s.id);
+        if (st) {
+          totalAgentMemFiles += st.agent_files;
+          totalMemEntries += st.agent_entries + st.global_entries;
+          continue;
+        }
         const memDir = path.join(DATA_DIR, s.id);
         if (fs.existsSync(memDir)) {
           try {
@@ -13028,10 +13162,11 @@ window.__ADMIN_CONFIG = ${JSON.stringify({
             .slice(-20)
             .reverse()
             .map((s) => {
+              const st = sqliteStore.sessionMemoryStats(s.id);
               const memDir = path.join(DATA_DIR, s.id);
-              let mf = 0,
-                me = 0;
-              if (fs.existsSync(memDir))
+              let mf = st ? st.agent_files : 0,
+                me = st ? st.agent_entries + st.global_entries : 0;
+              if (!st && fs.existsSync(memDir))
                 try {
                   const files = fs.readdirSync(memDir);
                   mf = files.filter((f) => f.endsWith(".json")).length;
@@ -13614,10 +13749,11 @@ window.__ADMIN_CONFIG = ${JSON.stringify({
       }
       const sessions = readSessions();
       const enriched = sessions.map((s) => {
+        const st = sqliteStore.sessionMemoryStats(s.id);
         const memDir = path.join(DATA_DIR, s.id);
-        let memCount = 0;
-        let agentCount = 0;
-        if (fs.existsSync(memDir)) {
+        let memCount = st ? st.agent_entries : 0;
+        let agentCount = st ? st.agent_files : 0;
+        if (!st && fs.existsSync(memDir)) {
           try {
             const files = fs.readdirSync(memDir);
             agentCount = files.filter((f) => f.endsWith(".json")).length;
@@ -13635,8 +13771,8 @@ window.__ADMIN_CONFIG = ${JSON.stringify({
         }
         // Also check global session memory
         const globalMemFile = path.join(DATA_DIR, "mem-" + s.id + ".json");
-        let globalMemCount = 0;
-        if (fs.existsSync(globalMemFile)) {
+        let globalMemCount = st ? st.global_entries : 0;
+        if (!st && fs.existsSync(globalMemFile)) {
           try {
             const data = JSON.parse(fs.readFileSync(globalMemFile, "utf8"));
             globalMemCount = Array.isArray(data) ? data.length : 0;
@@ -13688,25 +13824,28 @@ window.__ADMIN_CONFIG = ${JSON.stringify({
         return;
       }
       if (isMemoryRequest) {
-        // Return per-agent memory
-        const memDir = path.join(DATA_DIR, sessionId);
-        const agentMemories = {};
-        if (fs.existsSync(memDir)) {
-          try {
-            const files = fs.readdirSync(memDir);
-            for (const f of files) {
-              if (f.endsWith(".json")) {
-                const agentId = f.replace(".json", "");
-                try {
-                  agentMemories[agentId] = JSON.parse(
-                    fs.readFileSync(path.join(memDir, f), "utf8"),
-                  );
-                } catch (e) {
-                  agentMemories[agentId] = [];
+        // Return per-agent memory (SQLite first, legacy files fallback)
+        const storedAgentMemory = sqliteStore.listAgentMemory(sessionId);
+        const agentMemories = storedAgentMemory || {};
+        if (!storedAgentMemory) {
+          const memDir = path.join(DATA_DIR, sessionId);
+          if (fs.existsSync(memDir)) {
+            try {
+              const files = fs.readdirSync(memDir);
+              for (const f of files) {
+                if (f.endsWith(".json")) {
+                  const agentId = f.replace(".json", "");
+                  try {
+                    agentMemories[agentId] = JSON.parse(
+                      fs.readFileSync(path.join(memDir, f), "utf8"),
+                    );
+                  } catch (e) {
+                    agentMemories[agentId] = [];
+                  }
                 }
               }
-            }
-          } catch (e) { }
+            } catch (e) { }
+          }
         }
         // Global session memory
         const globalMem = getMemory(sessionId);
@@ -15336,7 +15475,57 @@ window.__ADMIN_CONFIG = ${JSON.stringify({
       jsonResponse(res, 200, {
         ok: true,
         memory: memoryData,
-        path: getAgentsPath() + "/memory.json",
+        backend: sqliteStore.ready() ? "sqlite" : "json",
+        path: sqliteStore.ready() ? sqliteStore.dbPath() : getAgentsPath() + "/memory.json",
+      });
+      return;
+    }
+
+    //  GET /api/storage — SQLite WAL diagnostics (admin only) ──
+    if (url === "/api/storage" && method === "GET") {
+      if (!adminAuthorized(req)) {
+        jsonResponse(res, 401, { error: "Unauthorized: ADMIN_TOKEN required" });
+        return;
+      }
+      const storage = sqliteStore.stats();
+      jsonResponse(res, 200, {
+        ok: storage.available && storage.journal_mode === "wal",
+        storage,
+        models_db: { path: MODELS_DB_PATH, open: !!MODELS_DB },
+      });
+      return;
+    }
+
+    //  GET /api/runtime — Node/Passenger/UDS diagnostics (admin only) ──
+    if (url === "/api/runtime" && method === "GET") {
+      if (!adminAuthorized(req)) {
+        jsonResponse(res, 401, { error: "Unauthorized: ADMIN_TOKEN required" });
+        return;
+      }
+      jsonResponse(res, 200, {
+        ok: true,
+        node: process.version,
+        platform: process.platform,
+        pid: process.pid,
+        uptime_seconds: Math.round(process.uptime()),
+        cwd: process.cwd(),
+        app_url: process.env.APP_URL || "",
+        data_dir: DATA_DIR,
+        log_dir: LOG_DIR,
+        uds_path: UDS_PATH,
+        uds_exists: fs.existsSync(UDS_PATH),
+        proxied: !!req.headers["x-forwarded-for"],
+        forwarding: {
+          remote: req.socket?.remoteAddress || "",
+          forwarded_for: req.headers["x-forwarded-for"] || "",
+          forwarded_proto: req.headers["x-forwarded-proto"] || "",
+        },
+        passenger: {
+          app_root: process.env.PASSENGER_APP_ROOT || "",
+          base_uri: process.env.PASSENGER_BASE_URI || "",
+          app_env: process.env.PASSENGER_APP_ENV || "",
+        },
+        sqlite: sqliteStore.stats(),
       });
       return;
     }
@@ -15891,6 +16080,11 @@ async function init() {
   }, WATCHDOG_INTERVAL_MS);
   log("INFO", "WATCHDOG_STARTED", { interval_ms: WATCHDOG_INTERVAL_MS });
 
+  // Passenger's Node loader owns the first listen() call (reverse port binding).
+  // Start the HTTP server first there, then create the UDS helper socket.
+  const PASSENGER_MODE = process.env.PASSENGER_MODE === "1";
+
+  const startUdsServer = () => {
   const isWindows = process.platform === "win32";
   const udsListenPort = isWindows ? PORT + 1 : null;
   const socketPath = UDS_PATH;
@@ -15976,6 +16170,9 @@ async function init() {
       transport: isWindows ? "tcp" : "uds",
     });
   });
+  };
+
+  if (!PASSENGER_MODE) startUdsServer();
 
   //  Startup: SQLite models DB + auto-sync 
   if (!MODELS_DB) initModelsDb();
@@ -15991,7 +16188,18 @@ async function init() {
 
   // SECURITY FIX (API-AUDIT #1): default bind to loopback — the MCP/admin
   const BIND_ADDR = process.env.BIND_ADDR || "127.0.0.1";
-  tcpServer.listen(PORT, BIND_ADDR, () => {
+  // Phusion Passenger (cPanel) hooks http.Server.listen and must see a plain
+  // listen(port) call. Passing a host argument bypasses that hook and the
+  // request never reaches the app (verified: live timeouts). The Passenger
+  // startup wrapper sets PASSENGER_MODE=1 for exactly this case.
+  const onListening = () => {
+    if (PASSENGER_MODE) {
+      try {
+        startUdsServer();
+      } catch (e) {
+        log("WARN", "UDS_START_FAIL", { error: e.message });
+      }
+    }
     log("INFO", "START", {
       port: PORT,
       agents: AGENTS.length,
@@ -16081,7 +16289,17 @@ async function init() {
     console.log("[SSOT] CLIENT SSOT: set_working_dir call korlei");
     console.log("[SSOT] apnar client-er project folder-e");
     console.log("[SSOT] .zombiecoder/SSOT.md auto-generate hobe!\n");
-  });
+  };
+
+  if (PASSENGER_MODE) {
+    // Phusion Passenger hooks http.Server.prototype.listen. The raw
+    // net.Server wrapper (HTTP/2 detection) is invisible to that hook, so the
+    // app never signals readiness and Passenger requests hang. Listen the
+    // HTTP server itself under Passenger; Apache terminates HTTP/2 for us.
+    server.listen(PORT, onListening);
+  } else {
+    tcpServer.listen(PORT, BIND_ADDR, onListening);
+  }
 
   // 🧟 PHASE D: outbound MCP client — discover remote servers
   // (non-blocking, fires after listen so startup is never delayed).
@@ -16381,21 +16599,12 @@ async function injectContext(sessionId, projectDir, agentId) {
   // 3. Three-File Context (buildThreeFileContext already combines memory)
   context.threeFile = buildThreeFileContext(projectDir, sessionId);
 
-  // 4. Agent Memory (per-agent within session)
+  // 4. Agent Memory (per-agent within session, SQLite-backed)
   try {
-    const memoryPath = path.join(
-      projectDir,
-      ".zombiecoder",
-      "data",
-      sessionId,
-      (agentId || "default") + ".json",
-    );
-    if (fs.existsSync(memoryPath)) {
-      const memRaw = fs.readFileSync(memoryPath, "utf8");
-      context.agentMemory = JSON.parse(memRaw);
-    } else {
-      context.agentMemory = null;
-    }
+    const storedMemory = getAgentMemory(sessionId, agentId || "default");
+    context.agentMemory = Array.isArray(storedMemory) && storedMemory.length > 0
+      ? storedMemory
+      : null;
   } catch (_) {
     context.agentMemory = null;
   }

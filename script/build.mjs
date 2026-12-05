@@ -15,6 +15,7 @@ const VERIFY_ONLY = process.argv.includes("--verify-only");
 const FILES = [
   "api.js",
   "oauth-server.js",
+  "sqlite-store.js",
   "start.js",
   "mcp-client.js",
   "external-mcp.js",
