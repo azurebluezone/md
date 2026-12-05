@@ -35,6 +35,8 @@ function skipFile(name) {
 // Built from fragments so this scanner does not flag itself.
 const ABSOLUTE_PATH = new RegExp("\\/(?:home|Users|root)\\/|[A-Za-z]:\\\\\\\\[A-Za-z0-9_.-]+\\\\\\\\");
 const STALE_ENDPOINT = new RegExp("\\b" + "50" + "30" + "\\b");
+// A stale hosted gateway must never be shipped as the default again.
+const STALE_REMOTE = new RegExp("infinite" + "earningzone");
 
 function isBinary(file) {
   const fd = fs.openSync(file, "r");
@@ -76,14 +78,16 @@ for (const file of files) {
   for (let i = 0; i < lines.length; i++) {
     if (ABSOLUTE_PATH.test(lines[i])) offenders.push(`${rel}:${i + 1}: absolute path`);
     if (STALE_ENDPOINT.test(lines[i])) offenders.push(`${rel}:${i + 1}: dead 5030 endpoint`);
+    if (STALE_REMOTE.test(lines[i])) offenders.push(`${rel}:${i + 1}: stale remote gateway`);
   }
 }
 
 const absolute = offenders.filter((o) => o.endsWith("absolute path")).length;
 const stale = offenders.filter((o) => o.endsWith("dead 5030 endpoint")).length;
+const staleRemote = offenders.filter((o) => o.endsWith("stale remote gateway")).length;
 const staleDoc = fs.existsSync(path.join(ROOT, "external mcp", "README.md"));
 
-console.log(`SCAN scanned=${scanned} absolute_paths=${absolute} stale_endpoints=${stale} stale_setup_doc=${staleDoc ? 1 : 0}`);
+console.log(`SCAN scanned=${scanned} absolute_paths=${absolute} stale_endpoints=${stale} stale_remotes=${staleRemote} stale_setup_doc=${staleDoc ? 1 : 0}`);
 
 if (offenders.length > 0 || staleDoc) {
   for (const offender of offenders) console.error("  " + offender);

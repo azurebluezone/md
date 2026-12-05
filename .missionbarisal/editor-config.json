@@ -7,9 +7,23 @@
     "autoConnect": true
   },
   "editors": {
-    "vscode": { "transport": ["http", "uds", "ws"] },
-    "jetbrains": { "transport": ["http"] },
-    "opencode": { "transport": ["http"] }
+    "vscode": {
+      "transport": [
+        "http",
+        "uds",
+        "ws"
+      ]
+    },
+    "jetbrains": {
+      "transport": [
+        "http"
+      ]
+    },
+    "opencode": {
+      "transport": [
+        "http"
+      ]
+    }
   },
-  "lastUpdated": "2026-12-05T10:05:59Z"
+  "lastUpdated": "2026-12-05T10:17:57.802Z"
 }

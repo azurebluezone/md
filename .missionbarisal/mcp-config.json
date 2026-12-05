@@ -1,10 +1,30 @@
 {
   "name": "Mission Barisal Gateway",
-  "transport": { "type": "streamable-http", "url": "http://127.0.0.1:3000/mcp" },
+  "transport": {
+    "type": "streamable-http",
+    "url": "http://127.0.0.1:3000/mcp"
+  },
   "endpoints": {
     "http": "http://127.0.0.1:3000/mcp",
     "uds": ".zombiecoder/mcp.sock"
   },
+  "tools": [
+    "read_file",
+    "write_file",
+    "set_working_dir",
+    "get_working_dir",
+    "list_directory",
+    "web_search",
+    "read_ssot",
+    "get_memory",
+    "agent_mission",
+    "agent_single",
+    "terminal",
+    "delete_file",
+    "rename_file",
+    "grep",
+    "glob"
+  ],
   "timeout": 300000,
-  "lastUpdated": "2026-12-05T10:05:59Z"
+  "lastUpdated": "2026-12-05T10:17:57.801Z"
 }

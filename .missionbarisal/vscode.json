@@ -1,0 +1,9 @@
+{
+  "editor": "vscode",
+  "settings": {
+    "mission-barisal.serverUrl": "http://localhost:3000",
+    "mission-barisal.udsPath": ".zombiecoder/mcp.sock",
+    "mission-barisal.agentMode": "mission"
+  },
+  "lastUpdated": "2026-12-05T10:17:57.802Z"
+}
